@@ -1,0 +1,277 @@
+import logging
+import re
+
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QLabel, QHeaderView
+from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QSize, Signal, QRunnable, QThreadPool
+
+import requests
+
+import video_tagger.database as db
+from video_tagger.dataclasses import PlaylistVideo
+from video_tagger.page_navigator import PageNavigator
+import video_tagger.youtube_api as api
+
+
+logger = logging.getLogger(__name__)
+
+
+class ThumbnailLoader(QRunnable):
+    """Load and process a thumbnail image in a background thread."""
+    
+    def __init__(self, thumb_url, row, parent):
+        super().__init__()
+        self.thumb_url = thumb_url
+        self.row = row
+        self.parent = parent
+    
+    def run(self):
+        try:
+            if self.thumb_url:
+                thumb_data = requests.get(self.thumb_url, timeout=5).content
+                pixmap = QPixmap()
+                pixmap.loadFromData(thumb_data)
+                scaled_pixmap = pixmap.scaled(120, 90, Qt.KeepAspectRatio)
+                self.parent.on_thumbnail_loaded(self.row, scaled_pixmap)
+        except Exception as e:
+            print(f"Error loading thumbnail: {e}")
+
+
+PAGE_SIZE = 50
+
+
+def extract_playlist_id(url):
+    match = re.search(r"list=([A-Za-z0-9_-]+)", url)
+    return match.group(1) if match else None
+
+
+class VideoTagger(QWidget):
+    playlistChanged = Signal(int)
+    """Number of pages."""
+    
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("YouTube Playlist Viewer")
+        self.resize(QSize(900, 700))
+
+        self.youtube = None
+        self.current_playlist_id = None
+        self.total_videos = 0
+        self._total_pages = 1
+        self._current_page = 1
+        self._loaded_page = None
+
+        # API page tokens, maps pageNumber -> pageToken, token for page 1 is always None
+        self._page_tokens = {1: None}
+        # Highest page already fetched from the API
+        self._last_fetched_page = 0
+        
+        # Thread pool for thumbnail loading
+        self.thread_pool = QThreadPool()
+
+        layout = QVBoxLayout(self)
+
+        # Top input area
+        top_bar = QHBoxLayout()
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("Paste YouTube playlist link...")
+        self.fetch_btn = QPushButton("Fetch")
+        self.fetch_btn.clicked.connect(self.fetch_playlist)
+        top_bar.addWidget(self.input)
+        top_bar.addWidget(self.fetch_btn)
+        layout.addLayout(top_bar)
+
+        # Top paginator
+        self.nav = PageNavigator()
+        self.nav.setMaximumWidth(400)
+        layout.addWidget(self.nav, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.nav.pageChanged.connect(lambda page: self.set_current_page(page))
+        self.playlistChanged.connect(lambda pages: self.nav.set_pages(pages))
+
+        # Table
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels([
+            "#", "Thumbnail", "Title", "Creator", "Date", "Views"
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setSortIndicatorShown(True)
+        self.table.setColumnWidth(0, 40) # Index
+        self.table.setColumnWidth(1, 120) # Thumbnail
+        self.table.setColumnWidth(2, 260) # Title
+        layout.addWidget(self.table)
+        
+        db.init_db()
+
+    def current_page(self) -> int:
+        return self._current_page
+    
+    def set_current_page(self, page: int) -> None:
+        if page == self._current_page:
+            return
+        self._current_page = page
+        self.load_current_page()
+
+    def fetch_playlist(self) -> None:
+        url = self.input.text().strip()
+        playlist_id = extract_playlist_id(url)
+        if not playlist_id:
+            return
+
+        self.current_playlist_id = playlist_id
+        
+        # Reset state for a new playlist
+        self._loaded_page = None
+        self._page_tokens = {1: None}
+        self._last_fetched_page = 0
+
+        page_videos = None
+        cached_count = db.count_saved_in_playlist(self.current_playlist_id)
+        print("Cached files:", cached_count) # TEMP
+        if cached_count == 0:
+            # Fetch the first page and store the page token for the next page
+            if not self.youtube:
+                self.youtube = api.get_youtube_service()
+
+            page_videos, next_token, total_results = api.fetch_playlist_page(
+                self.youtube, self.current_playlist_id, PAGE_SIZE
+            )
+            playlist_info, next_token_playlist, total_results_playlist = api.fetch_playlist_info(
+                self.youtube, self.current_playlist_id
+            )
+
+            self.total_videos = playlist_info.videos
+            db.save_playlist(self.current_playlist_id, playlist_info)
+            db.save_videos(self.current_playlist_id, page_videos)
+
+            self._page_tokens[2] = next_token
+            self._last_fetched_page = 1
+        else:
+            page_videos = db.get_playlist_page(self.current_playlist_id, 1, PAGE_SIZE)
+            
+            # Cached data can tell the amount of pages cached
+            self.total_videos = db.get_playlist_info(self.current_playlist_id).videos
+            pages_cached = max(0, (cached_count + PAGE_SIZE - 1) // PAGE_SIZE)
+            self._last_fetched_page = pages_cached
+            self._page_tokens = {} # Tokens unknown at this point
+
+        self._total_pages = max(1, (self.total_videos + PAGE_SIZE - 1) // PAGE_SIZE)
+
+        self._current_page = 1
+        self.playlistChanged.emit(self._total_pages)
+        self.set_current_page(1)
+        self.populate_table(page_videos)
+
+    def load_current_page(self) -> None:
+        # Return if page is already loaded
+        if self._loaded_page == self._current_page:
+            return
+
+        videos = db.get_playlist_page(self.current_playlist_id, self._current_page, PAGE_SIZE)
+        if not videos and self.current_playlist_id: # TODO not optimal because we may get part of the page from cache but still be missing part
+            # No data for the page, so fetch from API up to this page
+            self._ensure_pages_fetched(self._current_page * PAGE_SIZE - 1)
+            videos = db.get_playlist_page(self.current_playlist_id, self._current_page, PAGE_SIZE)
+
+        self.populate_table(videos)
+
+    def _ensure_pages_fetched(self, target_index: int) -> None:
+        """
+        Make sure the database contains videos up to `target_index`.
+        
+        Calls the API to get from the last fetched page to the page containing
+        target index, storing the page tokens on the way.
+        """
+        if not self.youtube:
+            self.youtube = api.get_youtube_service()
+
+        # Where to start
+        page = 1
+        reached_index = 0
+        token = None
+        if self._last_fetched_page and self._page_tokens:
+            next_missing_page = self._last_fetched_page + 1
+            token = self._page_tokens.get(next_missing_page)
+            if token is not None:
+                page = next_missing_page
+            else:
+                # If tokens missing, reset to start
+                self._page_tokens = {1: None}
+                self._last_fetched_page = 0
+        
+        # API requests for each page until index is reached
+        # TODO add loading indicator with label for current page and index
+        while reached_index < target_index:
+            logger.info(f"Fetching page {page} of playlist, so far reached index {reached_index}")
+            videos, token, _ = api.fetch_playlist_page(
+                self.youtube, self.current_playlist_id, PAGE_SIZE, page_token=token
+            )
+            db.save_videos(self.current_playlist_id, videos)
+            
+            self._page_tokens[page + 1] = token
+            self._last_fetched_page = page
+            if token is None: # Stop if on the last page
+                break
+            
+            page += 1
+            # Max index on current page
+            reached_index = max([v.playlist_index for v in videos])
+
+    def populate_table(self, videos: list[PlaylistVideo]):
+        self.table.setRowCount(len(videos))
+
+        for row, v in enumerate(videos):
+            # Index
+            self.table.setItem(row, 0, QTableWidgetItem(str(v.playlist_index + 1)))
+
+            # Thumbnail - load asynchronously
+            thumbnail_label = QLabel()
+            self.table.setCellWidget(row, 1, thumbnail_label)
+            
+            loader = ThumbnailLoader(v.thumbnail_url, row, self)
+            self.thread_pool.start(loader)
+
+            # Title
+            title_label = QLabel()
+            title_text = v.title
+            title_url = None
+            if title_text:
+                title_url = f"https://www.youtube.com/watch?v={v.video_id}"
+                title_label.setToolTip(title_text)
+            else:
+                # If the video is missing, search for it on Duckduckgo
+                title_text = v.video_id
+                title_url = f"https://duckduckgo.com/?q=youtube+%22{v.video_id}%22"
+                title_label.setStyleSheet("QLabel { color: #da4167; }") # TODO not working
+                title_label.setToolTip(title_url.replace("%22", "\""))
+            title_label.setText(f"<a href=\"{title_url}\">{title_text}</a>")
+            title_label.setTextFormat(Qt.TextFormat.RichText)
+            title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            title_label.setOpenExternalLinks(True)
+            title_label.setContentsMargins(4, 0, 0, 0)
+            
+            self.table.setCellWidget(row, 2, title_label)
+
+            # Creator
+            self.table.setItem(row, 3, QTableWidgetItem(v.channel))
+
+            # Date
+            date_str = v.published
+            if date_str and "T" in date_str:
+                date_str = date_str.split("T")[0]
+            self.table.setItem(row, 4, QTableWidgetItem(date_str))
+
+            # Views
+            self.table.setItem(row, 5, QTableWidgetItem(str(v.views)))
+        
+        self._loaded_page = self._current_page
+    
+    def on_thumbnail_loaded(self, row, pixmap):
+        """Called when a thumbnail has been loaded from the background thread."""
+        # Check if the row is still valid (in case page changed)
+        if row < self.table.rowCount():
+            thumbnail_label = self.table.cellWidget(row, 1)
+            if thumbnail_label:
+                thumbnail_label.setPixmap(pixmap)
+    
+    def refresh_language(self):
+        ... # TODO
