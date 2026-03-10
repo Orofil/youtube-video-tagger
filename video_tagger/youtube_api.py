@@ -21,8 +21,8 @@ def get_youtube_service() -> Resource:
     creds = None
 
     # Load cached token
-    if os.path.exists(utils.project_path("yt_token.json")):
-        creds = Credentials.from_authorized_user_file(utils.project_path("yt_token.json"), SCOPES)
+    if os.path.exists(utils.project_path("config/yt_token.json")):
+        creds = Credentials.from_authorized_user_file(utils.project_path("config/yt_token.json"), SCOPES)
 
     # Try refreshing expired tokens
     if creds and creds.expired and creds.refresh_token:
@@ -34,11 +34,11 @@ def get_youtube_service() -> Resource:
     # Full login if no valid credentials
     if not creds:
         flow = InstalledAppFlow.from_client_secrets_file(
-            utils.project_path("client_secret.json"), SCOPES
+            utils.project_path("config/client_secret.json"), SCOPES
         )
         creds = flow.run_local_server(port=0) # NOTE or can try 8080
 
-        with open("yt_token.json", "w") as token:
+        with open(utils.project_path("config/yt_token.json"), "w") as token:
             token.write(creds.to_json())
 
     return build("youtube", "v3", credentials=creds)

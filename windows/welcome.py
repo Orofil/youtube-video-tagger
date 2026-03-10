@@ -2,7 +2,7 @@ from PySide6.QtCore import QTimer, QEasingCurve, QPoint, QPropertyAnimation, Qt,
 from PySide6.QtGui import QCursor, QColor, QPixmap, QPainter, QPen
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QToolButton, QStackedWidget
 
-from windows.welcome_video_tagger import WelcomeVideoTagger
+from .welcome_video_tagger import WelcomeVideoTagger
 
 
 class AnimatedStackedWidget(QStackedWidget):

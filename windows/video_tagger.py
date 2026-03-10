@@ -10,7 +10,7 @@ import requests
 
 import video_tagger.database as db
 from video_tagger.dataclasses import PlaylistVideo
-from video_tagger.page_navigator import PageNavigator
+from widgets.page_navigator import PageNavigator
 import video_tagger.youtube_api as api
 
 

@@ -3,7 +3,7 @@ import logging
 from PySide6.QtCore import QStandardPaths, QDir
 from PySide6.QtSql import QSqlDatabase, QSqlQuery
 
-from video_tagger.dataclasses import Playlist, PlaylistVideo
+from .dataclasses import Playlist, PlaylistVideo
 
 
 DB_FILE_NAME = "video_tagger"

@@ -3,7 +3,7 @@ import os
 from PySide6.QtCore import QLocale, QTranslator
 from PySide6.QtWidgets import QApplication
 
-from settings_service import settings
+from .settings_service import settings
 
 
 class TranslationManager:

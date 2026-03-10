@@ -2,8 +2,8 @@ from typing import Optional
 
 from PySide6.QtCore import QTimer
 
-from settings_service import settings
-from translation_manager import TranslationManager
+from .settings_service import settings
+from .translation_manager import TranslationManager
 from windows.video_tagger import VideoTagger
 from windows.welcome import WelcomeWindow
 
