@@ -4,27 +4,28 @@ from datetime import datetime
 @dataclass(kw_only=True)
 class Playlist:
     playlist_id: str
-    title: str           = field(default="")
-    description: str     = field(default="")
-    channel: str         = field(default="")
-    published: str       = field(default="") # TODO make into datetime
-    thumbnail_url: str   = field(default="")
-    videos: int          = field(default=0)
+    title: str          = ""
+    description: str    = ""
+    channel: str        = ""
+    published: str      = "" # TODO make into datetime
+    thumbnail_url: str  = ""
+    videos: int         = 0
+    deleted: bool       = False
     updated: datetime    = field(default_factory=datetime.now)
 
 @dataclass(kw_only=True)
 class PlaylistVideo:
     video_id: str
-    playlist_index: int | None   = field(default=None)
-    title: str | None            = field(default=None)
-    description: str | None      = field(default=None)
-    channel: str | None          = field(default=None)
-    published: str | None        = field(default=None) # TODO make into datetime
-    thumbnail_url: str | None    = field(default=None)
-    thumbnail_file: str | None   = field(default=None)
-    duration: str | None         = field(default=None) # TODO make into duration
-    views: int | None            = field(default=None)
-    likes: int | None            = field(default=None)
-    comments: int | None         = field(default=None)
-    player: str | None           = field(default=None)
-    updated: datetime            = field(default_factory=datetime.now)
+    playlist_index: int | None  = None
+    title: str | None           = None
+    description: str | None     = None
+    channel: str | None         = None
+    published: str | None       = None # TODO make into datetime
+    thumbnail_url: str | None   = None
+    thumbnail_file: str | None  = None
+    duration: str | None        = None # TODO make into duration
+    views: int | None           = None
+    likes: int | None           = None
+    comments: int | None        = None
+    player: str | None          = None
+    updated: datetime           = field(default_factory=datetime.now)

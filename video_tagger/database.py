@@ -58,6 +58,7 @@ def init_db() -> QSqlDatabase:
     db = connect()
 
     q = QSqlQuery(db)
+    
     if not q.exec(
         # # For MySQL
         # """
@@ -127,6 +128,7 @@ def init_db() -> QSqlDatabase:
         """
     ):
         logging.error(f"Failed to create table playlist: {q.lastError().text()}")
+    
     return db
 
 
@@ -149,7 +151,7 @@ def save_playlist(playlist_id: str, playlist: Playlist) -> None:
     if not q.exec():
         logging.error(f"Saving playlist failed: {q.lastError().text()}")
     else:
-        logging.info(f"Saved playlist {playlist_id} to database")
+        logging.debug(f"Saved playlist {playlist_id} to database")
 
 
 def save_videos(playlist_id: str, videos: list[PlaylistVideo]) -> None:
@@ -178,7 +180,7 @@ def save_videos(playlist_id: str, videos: list[PlaylistVideo]) -> None:
         q.addBindValue(v.player)
         if not q.exec():
             logging.error(f"Saving video failed: {q.lastError().text()}")
-    logging.info(f"Saved {len(videos)} videos in playlist {playlist_id} to database")
+    logging.debug(f"Saved {len(videos)} videos in playlist {playlist_id} to database")
 
 
 def get_playlist_info(playlist_id: str) -> Playlist | None:
