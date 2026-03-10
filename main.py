@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 if __name__ == "__main__":
     log_file_handler = logging.FileHandler(filename="video-tagger.log")
     log_stdout_handler = logging.StreamHandler(stream=sys.stdout)
-    logging.basicConfig(level=logging.INFO, handlers=[log_file_handler, log_stdout_handler])
+    logging.basicConfig(level=logging.INFO, handlers=[log_file_handler, log_stdout_handler],
+                        format="%(asctime)s %(levelname)s : %(name)s : %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     
     app = QApplication(sys.argv)
     app.setOrganizationName("Orofil")
