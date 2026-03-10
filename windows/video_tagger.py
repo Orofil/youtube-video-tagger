@@ -1,7 +1,8 @@
 import logging
 import re
+from typing import override
 
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QLabel, QHeaderView
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QLabel, QHeaderView, QProgressBar, QGraphicsBlurEffect, QStackedLayout
 from PySide6.QtGui import QPixmap
 from PySide6.QtCore import Qt, QSize, Signal, QRunnable, QThreadPool
 
@@ -14,6 +15,66 @@ import video_tagger.youtube_api as api
 
 
 logger = logging.getLogger(__name__)
+
+
+class LoadingOverlay(QWidget):
+    """Overlay widget showing loading progress during API calls."""
+    
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet("background-color: rgba(0, 0, 0, 60);")
+        
+        root = QVBoxLayout(self)
+        root.setAlignment(Qt.AlignCenter)
+
+        card = QWidget()
+        card.setStyleSheet("""
+            QWidget {
+                background-color: rgb(40,40,40);
+                border-radius: 10px;
+            }
+        """)
+        card.setFixedWidth(420)
+
+        card_layout = QVBoxLayout(card)
+        card_layout.setSpacing(12)
+        card_layout.setContentsMargins(20,20,20,20)
+
+        # Status label
+        self.status_label = QLabel("Loading...")
+        self.status_label.setStyleSheet(
+            "color: white; font-size: 14px;"
+        )
+        self.status_label.setWordWrap(True)
+
+        # Progress bar
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setStyleSheet("""
+            QProgressBar {
+                background-color: rgb(70,70,70);
+                border-radius: 5px;
+                height: 16px;
+            }
+            QProgressBar::chunk {
+                background-color: rgb(245,86,107);
+                border-radius: 5px;
+            }
+        """)
+
+        card_layout.addWidget(self.status_label)
+        card_layout.addWidget(self.progress_bar)
+
+        root.addWidget(card)
+    
+    def update_progress(self, page, reached_index, target_index):
+        """Update the loading indicator with current progress."""
+        self.status_label.setText(
+            f"Fetching playlist data...\n"
+            f"Page {page}  •  Video {reached_index} / {target_index}"
+        )
+        self.progress_bar.setMaximum(max(1, target_index))
+        self.progress_bar.setValue(reached_index)
 
 
 class ThumbnailLoader(QRunnable):
@@ -48,6 +109,7 @@ def extract_playlist_id(url):
 class VideoTagger(QWidget):
     playlistChanged = Signal(int)
     """Number of pages."""
+    loadingChanged = Signal(bool)
     
     def __init__(self):
         super().__init__()
@@ -88,6 +150,11 @@ class VideoTagger(QWidget):
         self.nav.pageChanged.connect(lambda page: self.set_current_page(page))
         self.playlistChanged.connect(lambda pages: self.nav.set_pages(pages))
 
+        # Table container
+        self.table_container = QWidget()
+        self.table_stack = QStackedLayout(self.table_container)
+        self.table_stack.setStackingMode(QStackedLayout.StackAll)
+
         # Table
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels([
@@ -98,7 +165,18 @@ class VideoTagger(QWidget):
         self.table.setColumnWidth(0, 40) # Index
         self.table.setColumnWidth(1, 120) # Thumbnail
         self.table.setColumnWidth(2, 260) # Title
-        layout.addWidget(self.table)
+        
+        self.table_stack.addWidget(self.table)
+        layout.addWidget(self.table_container)
+        
+        # Loading overlay
+        self.loading_overlay = LoadingOverlay(self)
+        self.table_stack.addWidget(self.loading_overlay)
+        self.loading_overlay.hide()
+        
+        self.blur_effect = QGraphicsBlurEffect()
+        self.blur_effect.setBlurRadius(8)
+        self.loadingChanged.connect(self.on_loading_changed)
         
         db.init_db()
 
@@ -198,10 +276,16 @@ class VideoTagger(QWidget):
                 self._page_tokens = {1: None}
                 self._last_fetched_page = 0
         
+        # Show loading overlay
+        self.loadingChanged.emit(True)
+        
         # API requests for each page until index is reached
-        # TODO add loading indicator with label for current page and index
         while reached_index < target_index:
             logger.info(f"Fetching page {page} of playlist, so far reached index {reached_index}")
+            
+            # Update loading indicator
+            self.loading_overlay.update_progress(page, reached_index, target_index)
+            
             videos, token, _ = api.fetch_playlist_page(
                 self.youtube, self.current_playlist_id, PAGE_SIZE, page_token=token
             )
@@ -215,6 +299,8 @@ class VideoTagger(QWidget):
             page += 1
             # Max index on current page
             reached_index = max([v.playlist_index for v in videos])
+        
+        self.loadingChanged.emit(False)
 
     def populate_table(self, videos: list[PlaylistVideo]):
         self.table.setRowCount(len(videos))
@@ -272,6 +358,17 @@ class VideoTagger(QWidget):
             thumbnail_label = self.table.cellWidget(row, 1)
             if thumbnail_label:
                 thumbnail_label.setPixmap(pixmap)
+    
+    def on_loading_changed(self, loading):
+        if loading:
+            self.table.setGraphicsEffect(self.blur_effect)
+            self.table.setDisabled(True)
+            self.loading_overlay.show()
+            self.loading_overlay.raise_()
+        else:
+            self.table.setGraphicsEffect(None)
+            self.table.setDisabled(False)
+            self.loading_overlay.hide()
     
     def refresh_language(self):
         ... # TODO
