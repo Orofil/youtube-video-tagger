@@ -1,6 +1,7 @@
 import logging
 import os
 
+import isodate
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -66,7 +67,7 @@ def fetch_playlist_info(service: Resource, playlist_id: str) -> tuple[Playlist, 
         title=snippet.get("title", ""),
         description=snippet.get("description", ""),
         channel=snippet.get("channelTitle", ""),
-        published=snippet.get("publishedAt", ""),
+        published=isodate.parse_datetime(snippet.get("publishedAt", "")),
         thumbnail_url=snippet["thumbnails"]["default"]["url"],
         videos=int(content_details.get("itemCount", 0))
     )
@@ -102,6 +103,7 @@ def fetch_playlist_page(service: Resource, playlist_id: str, page_size: int, pag
         video = PlaylistVideo(
             video_id=video_id,
             playlist_index=snippet.get("position", i),
+            added=isodate.parse_datetime(snippet.get("publishedAt", None)),
             title=
                 None if deleted_video
                 else snippet.get("title", ""),
@@ -111,13 +113,15 @@ def fetch_playlist_page(service: Resource, playlist_id: str, page_size: int, pag
             channel=
                 None if deleted_video
                 else snippet.get("channel", video_info["snippet"].get("channelTitle")),
-            published=snippet.get("publishedAt", None),
+            published=
+                None if deleted_video
+                else isodate.parse_datetime(video_info["snippet"].get("publishedAt", None)),
             thumbnail_url=
                 None if deleted_video
                 else snippet["thumbnails"]["default"]["url"],
             duration=
                 None if deleted_video
-                else video_info["contentDetails"].get("duration", ""),
+                else isodate.parse_duration(video_info["contentDetails"].get("duration", "")),
             views=
                 None if deleted_video
                 else int(video_info["statistics"].get("viewCount", 0)),
@@ -129,7 +133,8 @@ def fetch_playlist_page(service: Resource, playlist_id: str, page_size: int, pag
                 else int(video_info["statistics"].get("commentCount", 0)),
             player=
                 None if deleted_video
-                else video_info["player"].get("embedHtml", "")
+                else video_info["player"].get("embedHtml", ""),
+            deleted=deleted_video
         )
         videos.append(video)
 

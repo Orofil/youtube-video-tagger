@@ -156,12 +156,11 @@ class VideoTagger(QWidget):
         self.table_stack.setStackingMode(QStackedLayout.StackAll)
 
         # Table
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([
-            "#", "Thumbnail", "Title", "Creator", "Date", "Views"
+            "#", "Thumbnail", "Title", "Creator", "Uploaded", "Added", "Length"
         ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setSortIndicatorShown(True)
         self.table.setColumnWidth(0, 40) # Index
         self.table.setColumnWidth(1, 120) # Thumbnail
         self.table.setColumnWidth(2, 260) # Title
@@ -320,14 +319,14 @@ class VideoTagger(QWidget):
             title_label = QLabel()
             title_text = v.title
             title_url = None
-            if title_text:
+            if not v.deleted:
                 title_url = f"https://www.youtube.com/watch?v={v.video_id}"
                 title_label.setToolTip(title_text)
             else:
                 # If the video is missing, search for it on Duckduckgo
                 title_text = v.video_id
                 title_url = f"https://duckduckgo.com/?q=youtube+%22{v.video_id}%22"
-                title_label.setStyleSheet("QLabel { color: #da4167; }") # TODO not working
+                title_label.setStyleSheet("color: #da4167;") # TODO not working
                 title_label.setToolTip(title_url.replace("%22", "\""))
             title_label.setText(f"<a href=\"{title_url}\">{title_text}</a>")
             title_label.setTextFormat(Qt.TextFormat.RichText)
@@ -339,15 +338,31 @@ class VideoTagger(QWidget):
 
             # Creator
             self.table.setItem(row, 3, QTableWidgetItem(v.channel))
+            
+            # Video published
+            published_item = QTableWidgetItem("" if v.published is None else v.published.strftime("%Y-%m-%d"))
+            if v.published:
+                published_item.setToolTip(v.published.strftime("%Y-%m-%d %H:%M:%S"))
+            self.table.setItem(row, 4, published_item)
 
-            # Date
-            date_str = v.published
-            if date_str and "T" in date_str:
-                date_str = date_str.split("T")[0]
-            self.table.setItem(row, 4, QTableWidgetItem(date_str))
+            # Added to playlist
+            added_item = QTableWidgetItem("" if v.added is None else v.added.strftime("%Y-%m-%d"))
+            if v.added:
+                added_item.setToolTip(v.added.strftime("%Y-%m-%d %H:%M:%S"))
+            self.table.setItem(row, 5, added_item)
+
+            # Duration
+            if v.duration is None:
+                duration_string = ""
+            elif v.duration.days == 0 and v.duration.seconds < 3600:
+                minutes, seconds = divmod(v.duration.total_seconds(), 60)
+                duration_string = f"{int(minutes)}:{int(seconds):02d}"
+            else:
+                duration_string = str(v.duration)
+            self.table.setItem(row, 6, QTableWidgetItem(duration_string))
 
             # Views
-            self.table.setItem(row, 5, QTableWidgetItem(str(v.views)))
+            self.table.setItem(row, 7, QTableWidgetItem("" if v.views is None else str(v.views)))
         
         self._loaded_page = self._current_page
     

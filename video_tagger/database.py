@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timedelta
 
 from PySide6.QtCore import QStandardPaths, QDir
 from PySide6.QtSql import QSqlDatabase, QSqlQuery
@@ -66,11 +67,18 @@ def init_db() -> QSqlDatabase:
         #     playlist_id CHAR(34),
         #     video_id CHAR(11),
         #     playlist_index INTEGER,
+        #     added INTEGER,
         #     title TEXT,
         #     channel TEXT,
-        #     published TEXT,
-        #     views INTEGER,
+        #     published DATETIME,
         #     thumbnail_url TEXT,
+        #     thumbnail_file TEXT,
+        #     duration INTEGER,
+        #     views INTEGER,
+        #     likes INTEGER,
+        #     comments INTEGER,
+        #     player TEXT,
+        #     deleted TINYINT(1),
         #     updated DATETIME DEFAULT NOW(),
         #     PRIMARY KEY (playlist_id, video_id)
         # )
@@ -80,17 +88,19 @@ def init_db() -> QSqlDatabase:
             playlist_id TEXT,
             video_id TEXT,
             playlist_index INTEGER,
+            added INTEGER,
             title TEXT,
             description TEXT,
             channel TEXT,
-            published TEXT,
+            published INTEGER,
             thumbnail_url TEXT,
             thumbnail_file TEXT,
-            duration TEXT,
+            duration INTEGER,
             views INTEGER,
             likes INTEGER,
             comments INTEGER,
             player TEXT,
+            deleted INTEGER,
             updated DATETIME DEFAULT (CURRENT_TIMESTAMP),
             PRIMARY KEY (playlist_id, video_id)
         )
@@ -106,9 +116,10 @@ def init_db() -> QSqlDatabase:
         #     title TEXT,
         #     description TEXT,
         #     channel TEXT,
-        #     published TEXT,
+        #     published DATETIME,
         #     thumbnail_url TEXT,
         #     videos INT,
+        #     deleted TINYINT(1),
         #     updated DATETIME DEFAULT NOW(),
         #     PRIMARY KEY (playlist_id)
         # )
@@ -119,9 +130,10 @@ def init_db() -> QSqlDatabase:
             title TEXT,
             description TEXT,
             channel TEXT,
-            published TEXT,
+            published INTEGER,
             thumbnail_url TEXT,
             videos INT,
+            deleted INTEGER,
             updated DATETIME DEFAULT (CURRENT_TIMESTAMP),
             PRIMARY KEY (playlist_id)
         )
@@ -137,17 +149,18 @@ def save_playlist(playlist_id: str, playlist: Playlist) -> None:
     q.prepare(
         """
         INSERT OR REPLACE INTO playlist
-        (playlist_id, title, description, channel, published, thumbnail_url, videos)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        (playlist_id, title, description, channel, published, thumbnail_url, videos, deleted)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """
     )
     q.addBindValue(playlist_id)
     q.addBindValue(playlist.title)
     q.addBindValue(playlist.description)
     q.addBindValue(playlist.channel)
-    q.addBindValue(playlist.published)
+    q.addBindValue(int(playlist.published.timestamp()))
     q.addBindValue(playlist.thumbnail_url)
     q.addBindValue(playlist.videos)
+    q.addBindValue(playlist.deleted)
     if not q.exec():
         logging.error(f"Saving playlist failed: {q.lastError().text()}")
     else:
@@ -160,24 +173,26 @@ def save_videos(playlist_id: str, videos: list[PlaylistVideo]) -> None:
         q.prepare(
             """
             INSERT OR REPLACE INTO video
-            (playlist_id, video_id, playlist_index, title, description, channel, published, thumbnail_url, thumbnail_file, duration, views, likes, comments, player)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (playlist_id, video_id, playlist_index, added, title, description, channel, published, thumbnail_url, thumbnail_file, duration, views, likes, comments, player, deleted)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
         )
         q.addBindValue(playlist_id)
         q.addBindValue(v.video_id)
         q.addBindValue(v.playlist_index)
+        q.addBindValue(None if not v.added else int(v.added.timestamp()))
         q.addBindValue(v.title)
         q.addBindValue(v.description)
         q.addBindValue(v.channel)
-        q.addBindValue(v.published)
+        q.addBindValue(None if not v.published else int(v.published.timestamp()))
         q.addBindValue(v.thumbnail_url)
         q.addBindValue(v.thumbnail_file)
-        q.addBindValue(v.duration)
+        q.addBindValue(None if not v.duration else int(v.duration.total_seconds()))
         q.addBindValue(v.views)
         q.addBindValue(v.likes)
         q.addBindValue(v.comments)
         q.addBindValue(v.player)
+        q.addBindValue(v.deleted)
         if not q.exec():
             logging.error(f"Saving video failed: {q.lastError().text()}")
     logging.debug(f"Saved {len(videos)} videos in playlist {playlist_id} to database")
@@ -187,7 +202,7 @@ def get_playlist_info(playlist_id: str) -> Playlist | None:
     q = QSqlQuery(connect())
     q.prepare(
         """
-        SELECT title, description, channel, published, thumbnail_url, videos, updated
+        SELECT title, description, channel, published, thumbnail_url, videos, deleted, updated
         FROM playlist
         WHERE playlist_id = ?
         """
@@ -203,10 +218,11 @@ def get_playlist_info(playlist_id: str) -> Playlist | None:
             title=q.value(0),
             description=q.value(1),
             channel=q.value(2),
-            published=q.value(3),
+            published=datetime.fromtimestamp(q.value(3)),
             thumbnail_url=q.value(4),
             videos=q.value(5),
-            updated=q.value(6),
+            deleted=q.value(6),
+            updated=q.value(7),
         )
 
 
@@ -215,7 +231,7 @@ def get_playlist_page(playlist_id: str, page: int, page_size: int) -> list[Playl
     q = QSqlQuery(connect())
     q.prepare(
         """
-        SELECT video_id, playlist_index, title, channel, published, thumbnail_url, thumbnail_file, duration, views
+        SELECT video_id, playlist_index, added, title, channel, published, thumbnail_url, thumbnail_file, duration, views, deleted
         FROM video
         WHERE playlist_id = ?
         ORDER BY playlist_index
@@ -234,13 +250,15 @@ def get_playlist_page(playlist_id: str, page: int, page_size: int) -> list[Playl
         video = PlaylistVideo(
             video_id=q.value(0),
             playlist_index=q.value(1),
-            title=q.value(2),
-            channel=q.value(3),
-            published=q.value(4),
-            thumbnail_url=q.value(5),
-            thumbnail_file=q.value(6),
-            duration=q.value(7),
-            views=q.value(8)
+            added=None if not q.value(2) else datetime.fromtimestamp(q.value(2)),
+            title=q.value(3),
+            channel=q.value(4),
+            published=None if not q.value(5) else datetime.fromtimestamp(q.value(5)),
+            thumbnail_url=q.value(6),
+            thumbnail_file=q.value(7),
+            duration=None if not q.value(8) else timedelta(seconds=q.value(8)),
+            views=q.value(9),
+            deleted=q.value(10)
         )
         results.append(video)
     return results
