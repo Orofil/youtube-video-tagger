@@ -101,7 +101,7 @@ def init_db() -> QSqlDatabase:
             comments INTEGER,
             player TEXT,
             deleted INTEGER,
-            updated DATETIME DEFAULT (CURRENT_TIMESTAMP),
+            updated TEXT DEFAULT current_timestamp,
             PRIMARY KEY (playlist_id, video_id)
         )
         """
@@ -134,7 +134,7 @@ def init_db() -> QSqlDatabase:
             thumbnail_url TEXT,
             videos INT,
             deleted INTEGER,
-            updated DATETIME DEFAULT (CURRENT_TIMESTAMP),
+            updated TEXT DEFAULT current_timestamp,
             PRIMARY KEY (playlist_id)
         )
         """
@@ -222,7 +222,7 @@ def get_playlist_info(playlist_id: str) -> Playlist | None:
             thumbnail_url=q.value(4),
             videos=q.value(5),
             deleted=q.value(6),
-            updated=q.value(7),
+            updated=None if not q.value(7) else datetime.strptime(q.value(7), "%Y-%m-%d %H:%M:%S")
         )
 
 
@@ -249,6 +249,7 @@ def get_playlist_page(playlist_id: str, page: int, page_size: int) -> list[Playl
     while q.next():
         video = PlaylistVideo(
             video_id=q.value(0),
+            playlist_id=playlist_id,
             playlist_index=q.value(1),
             added=None if not q.value(2) else datetime.fromtimestamp(q.value(2)),
             title=q.value(3),
@@ -262,6 +263,44 @@ def get_playlist_page(playlist_id: str, page: int, page_size: int) -> list[Playl
         )
         results.append(video)
     return results
+
+
+def get_playlist_video(playlist_id: str, video_id: str) -> PlaylistVideo:
+    q = QSqlQuery(connect())
+    q.prepare(
+        """
+        SELECT playlist_index, added, title, description, channel, published, thumbnail_url, thumbnail_file, duration, views, likes, comments, player, deleted, updated
+        FROM video
+        WHERE playlist_id = ? AND video_id = ?
+        """
+    )
+    q.addBindValue(playlist_id)
+    q.addBindValue(video_id)
+    if not q.exec():
+        logging.error(f"Getting playlist video failed: {q.lastError().text() or "query not valid"}")
+        return None
+
+    q.next()
+    video = PlaylistVideo(
+        video_id=video_id,
+        playlist_id=playlist_id,
+        playlist_index=q.value(0),
+        added=None if not q.value(1) else datetime.fromtimestamp(q.value(1)),
+        title=q.value(2),
+        description=q.value(3),
+        channel=q.value(4),
+        published=None if not q.value(5) else datetime.fromtimestamp(q.value(5)),
+        thumbnail_url=q.value(6),
+        thumbnail_file=q.value(7),
+        duration=None if not q.value(8) else timedelta(seconds=q.value(8)),
+        views=q.value(9),
+        likes=q.value(10),
+        comments=q.value(11),
+        player=q.value(12),
+        deleted=q.value(13),
+        updated=None if not q.value(14) else datetime.strptime(q.value(14), "%Y-%m-%d %H:%M:%S")
+    )
+    return video
 
 
 def count_saved_in_playlist(playlist_id: str) -> int:

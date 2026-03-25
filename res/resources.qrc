@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="globe">globe_24dp_E3E3E3_FILL1_wght0_GRAD0_opsz24.svg</file>
+        <file alias="youtube">youtube_video_24dp_E3E3E3_FILL1_wght0_GRAD0_opsz24.svg</file>
+    </qresource>
+</RCC>

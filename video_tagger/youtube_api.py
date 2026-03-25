@@ -102,6 +102,7 @@ def fetch_playlist_page(service: Resource, playlist_id: str, page_size: int, pag
         
         video = PlaylistVideo(
             video_id=video_id,
+            playlist_id=playlist_id,
             playlist_index=snippet.get("position", i),
             added=isodate.parse_datetime(snippet.get("publishedAt", None)),
             title=

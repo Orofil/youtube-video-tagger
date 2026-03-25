@@ -1,17 +1,21 @@
 import logging
 import re
-from typing import override
 
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QLabel, QHeaderView, QProgressBar, QGraphicsBlurEffect, QStackedLayout
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
+    QLabel, QHeaderView, QProgressBar, QGraphicsBlurEffect, QStackedLayout, QMainWindow, QDockWidget
+)
 from PySide6.QtGui import QPixmap
 from PySide6.QtCore import Qt, QSize, Signal, QRunnable, QThreadPool
 
 import requests
 
+from utils.utils import format_duration
 import video_tagger.database as db
 from video_tagger.dataclasses import PlaylistVideo
-from widgets.page_navigator import PageNavigator
 import video_tagger.youtube_api as api
+from widgets.page_navigator import PageNavigator
+from widgets.video_editor import VideoEditor
 
 
 logger = logging.getLogger(__name__)
@@ -106,7 +110,7 @@ def extract_playlist_id(url):
     return match.group(1) if match else None
 
 
-class VideoTagger(QWidget):
+class VideoTagger(QMainWindow):
     playlistChanged = Signal(int)
     """Number of pages."""
     loadingChanged = Signal(bool)
@@ -119,6 +123,7 @@ class VideoTagger(QWidget):
         self.youtube = None
         self.current_playlist_id = None
         self.total_videos = 0
+        self.video_ids = {}
         self._total_pages = 1
         self._current_page = 1
         self._loaded_page = None
@@ -131,7 +136,9 @@ class VideoTagger(QWidget):
         # Thread pool for thumbnail loading
         self.thread_pool = QThreadPool()
 
-        layout = QVBoxLayout(self)
+        self.central_widget = QWidget()
+        self.setCentralWidget(self.central_widget)
+        layout = QVBoxLayout(self.central_widget)
 
         # Top input area
         top_bar = QHBoxLayout()
@@ -164,6 +171,7 @@ class VideoTagger(QWidget):
         self.table.setColumnWidth(0, 40) # Index
         self.table.setColumnWidth(1, 120) # Thumbnail
         self.table.setColumnWidth(2, 260) # Title
+        self.table.cellClicked.connect(lambda row, column: self.select_row(row))
         
         self.table_stack.addWidget(self.table)
         layout.addWidget(self.table_container)
@@ -177,7 +185,20 @@ class VideoTagger(QWidget):
         self.blur_effect.setBlurRadius(8)
         self.loadingChanged.connect(self.on_loading_changed)
         
+        # Video editing section, docked
+        self.video_editor = VideoEditor()
+        
+        self.editor_dock = QDockWidget(self.tr("Edit Video"), self)
+        self.editor_dock.setWidget(self.video_editor)
+        self.editor_dock.hide()
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.editor_dock)
+        
         db.init_db()
+
+    def select_row(self, row) -> None:
+        video = db.get_playlist_video(self.current_playlist_id, self.video_ids[row])
+        self.video_editor.set_video(video)
+        self.editor_dock.show()
 
     def current_page(self) -> int:
         return self._current_page
@@ -305,6 +326,8 @@ class VideoTagger(QWidget):
         self.table.setRowCount(len(videos))
 
         for row, v in enumerate(videos):
+            self.video_ids[row] = v.video_id
+            
             # Index
             self.table.setItem(row, 0, QTableWidgetItem(str(v.playlist_index + 1)))
 
@@ -320,7 +343,7 @@ class VideoTagger(QWidget):
             title_text = v.title
             title_url = None
             if not v.deleted:
-                title_url = f"https://www.youtube.com/watch?v={v.video_id}"
+                title_url = f"https://youtube.com/watch?v={v.video_id}&list={v.playlist_id}&index={v.playlist_index}"
                 title_label.setToolTip(title_text)
             else:
                 # If the video is missing, search for it on Duckduckgo
@@ -352,14 +375,7 @@ class VideoTagger(QWidget):
             self.table.setItem(row, 5, added_item)
 
             # Duration
-            if v.duration is None:
-                duration_string = ""
-            elif v.duration.days == 0 and v.duration.seconds < 3600:
-                minutes, seconds = divmod(v.duration.total_seconds(), 60)
-                duration_string = f"{int(minutes)}:{int(seconds):02d}"
-            else:
-                duration_string = str(v.duration)
-            self.table.setItem(row, 6, QTableWidgetItem(duration_string))
+            self.table.setItem(row, 6, QTableWidgetItem(format_duration(v.duration)))
 
             # Views
             self.table.setItem(row, 7, QTableWidgetItem("" if v.views is None else str(v.views)))

@@ -16,6 +16,7 @@ class Playlist:
 @dataclass(kw_only=True)
 class PlaylistVideo:
     video_id: str
+    playlist_id: str
     playlist_index: int | None  = None
     added: datetime | None      = None
     title: str | None           = None
