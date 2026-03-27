@@ -297,7 +297,7 @@ def get_playlist_video(playlist_id: str, video_id: str) -> PlaylistVideo:
         likes=q.value(10),
         comments=q.value(11),
         player=q.value(12),
-        deleted=q.value(13),
+        deleted=bool(q.value(13)),
         updated=None if not q.value(14) else datetime.strptime(q.value(14), "%Y-%m-%d %H:%M:%S")
     )
     return video

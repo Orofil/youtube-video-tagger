@@ -1,16 +1,16 @@
 from datetime import datetime, timedelta
 from typing import override
 
-from PySide6.QtCore import Qt, QUrl, QSize, QTimer
+from PySide6.QtCore import Qt, QUrl, QSize, QTimer, QTime
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QListWidgetItem, QDialog, QFormLayout, QCheckBox, QLineEdit,
     QDateTimeEdit, QDialogButtonBox, QLabel, QPushButton, QHBoxLayout, QListWidget, QScrollArea,
-    QFrame, QTextEdit
+    QFrame, QTextEdit, QTimeEdit
 )
 
-import res.resources_rc
+import res.resources_rc # For QICons
 from utils.utils import simplify_number, format_duration
 from video_tagger.dataclasses import PlaylistVideo
 
@@ -26,23 +26,29 @@ class EditVideoDialog(QDialog):
         layout = QFormLayout(self)
 
         for field, value in video.__dict__.items():
-
-            if isinstance(value, bool):
+            if field == "description":
+                w = QTextEdit(str(value))
+            
+            elif isinstance(value, bool):
                 w = QCheckBox()
                 w.setChecked(value)
-
             elif isinstance(value, int) or value is None:
                 w = QLineEdit("" if value is None else str(value))
-
             elif isinstance(value, datetime):
                 w = QDateTimeEdit(value)
                 w.setCalendarPopup(True)
-
             elif isinstance(value, timedelta):
-                w = QLineEdit(str(value))
-
+                w = QTimeEdit()
+                total_seconds = int(value.total_seconds())
+                hours = total_seconds // 3600
+                minutes = (total_seconds % 3600) // 60
+                seconds = total_seconds % 60
+                w.setTime(QTime(hours, minutes, seconds))
             else:
                 w = QLineEdit("" if value is None else str(value))
+            
+            if field in ("video_id", "playlist_id", "playlist_index", "added", "updated"):
+                w.setDisabled(True)
 
             self.widgets[field] = w
             layout.addRow(field, w)
@@ -57,26 +63,23 @@ class EditVideoDialog(QDialog):
         buttons.rejected.connect(self.reject)
 
     def apply_changes(self):
-
         for field, widget in self.widgets.items():
-
             val = getattr(self.video, field)
 
             if isinstance(widget, QCheckBox):
                 setattr(self.video, field, widget.isChecked())
-
             elif isinstance(widget, QDateTimeEdit):
                 setattr(self.video, field, widget.dateTime().toPython())
-
+            elif isinstance(widget, QTimeEdit):
+                time = widget.time()
+                total_seconds = time.hour() * 3600 + time.minute() * 60 + time.second()
+                setattr(self.video, field, timedelta(seconds=total_seconds))
             else:
                 text = widget.text().strip()
-
                 if isinstance(val, int):
                     setattr(self.video, field, int(text) if text else None)
-
                 elif isinstance(val, timedelta):
                     setattr(self.video, field, None)
-
                 else:
                     setattr(self.video, field, text or None)
 
@@ -203,6 +206,10 @@ class TagInput(QWidget):
         self.tag_list.addItem(item)
 
         self.input.clear()
+    
+    def clear(self):
+        self.input.clear()
+        self.tag_list.clear()
 
 
 class VideoEditor(QWidget):
@@ -340,8 +347,6 @@ class VideoEditor(QWidget):
         self.subtitle_label.setText(f"{video.channel or "Unknown channel"} • {video.published.strftime('%Y-%m-%d') if video.published else "Unknown date"}")
         self.update_label.setText(f"Updated {video.updated.strftime('%Y/%m/%d')}")
 
-        self.edit_btn.setEnabled(video.deleted)
-
         # Connect buttons
         yt_url = f"https://youtube.com/watch?v={video.video_id}&list={video.playlist_id}&index={video.playlist_index}"
         self.yt_btn.setToolTip(yt_url)
@@ -359,6 +364,7 @@ class VideoEditor(QWidget):
             )
         )
 
+        self.edit_btn.setEnabled(video.deleted)
         self.edit_btn.clicked.disconnect()
         self.edit_btn.clicked.connect(self.edit_video)
 
@@ -408,9 +414,10 @@ class VideoEditor(QWidget):
         self.description.set_text(video.description)
 
         # Note
-        self.note.setText("")
+        self.note.clear()
         
-        # TODO tag input reset
+        # Tag input
+        self.tag_input.clear()
 
     def update_video_player_size(self):
         width = self.player.width()
