@@ -237,7 +237,7 @@ class VideoTagger(QMainWindow):
                 self.youtube, self.current_playlist_id
             )
 
-            self.total_videos = playlist_info.videos
+            self.total_videos = playlist_info.video_count
             db.save_playlist(self.current_playlist_id, playlist_info)
             db.save_videos(self.current_playlist_id, page_videos)
 
@@ -247,7 +247,7 @@ class VideoTagger(QMainWindow):
             page_videos = db.get_playlist_page(self.current_playlist_id, 1, PAGE_SIZE)
             
             # Cached data can tell the amount of pages cached
-            self.total_videos = db.get_playlist_info(self.current_playlist_id).videos
+            self.total_videos = db.get_playlist_info(self.current_playlist_id).video_count
             pages_cached = max(0, (cached_count + PAGE_SIZE - 1) // PAGE_SIZE)
             self._last_fetched_page = pages_cached
             self._page_tokens = {} # Tokens unknown at this point
@@ -325,11 +325,12 @@ class VideoTagger(QMainWindow):
     def populate_table(self, videos: list[PlaylistVideo]):
         self.table.setRowCount(len(videos))
 
-        for row, v in enumerate(videos):
+        for row, pv in enumerate(videos):
+            v = pv.video
             self.video_ids[row] = v.video_id
             
             # Index
-            self.table.setItem(row, 0, QTableWidgetItem(str(v.playlist_index + 1)))
+            self.table.setItem(row, 0, QTableWidgetItem(str(pv.playlist_index + 1)))
 
             # Thumbnail - load asynchronously
             thumbnail_label = QLabel()
@@ -343,7 +344,7 @@ class VideoTagger(QMainWindow):
             title_text = v.title
             title_url = None
             if not v.deleted:
-                title_url = f"https://youtube.com/watch?v={v.video_id}&list={v.playlist_id}&index={v.playlist_index}"
+                title_url = f"https://youtube.com/watch?v={v.video_id}&list={pv.playlist_id}&index={pv.playlist_index}"
                 title_label.setToolTip(title_text)
             else:
                 # If the video is missing, search for it on Duckduckgo
@@ -369,9 +370,9 @@ class VideoTagger(QMainWindow):
             self.table.setItem(row, 4, published_item)
 
             # Added to playlist
-            added_item = QTableWidgetItem("" if v.added is None else v.added.strftime("%Y-%m-%d"))
-            if v.added:
-                added_item.setToolTip(v.added.strftime("%Y-%m-%d %H:%M:%S"))
+            added_item = QTableWidgetItem("" if pv.added is None else pv.added.strftime("%Y-%m-%d"))
+            if pv.added:
+                added_item.setToolTip(pv.added.strftime("%Y-%m-%d %H:%M:%S"))
             self.table.setItem(row, 5, added_item)
 
             # Duration

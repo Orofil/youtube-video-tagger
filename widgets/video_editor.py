@@ -12,14 +12,14 @@ from PySide6.QtWidgets import (
 
 import res.resources_rc # For QICons
 from utils.utils import simplify_number, format_duration
-from video_tagger.dataclasses import PlaylistVideo
+from video_tagger.dataclasses import PlaylistVideo, Video
 
 
 class EditVideoDialog(QDialog):
     def __init__(self, video):
         super().__init__()
         self.setWindowTitle("Edit Video")
-        self.video = video
+        self.video: Video = video
 
         self.widgets = {}
 
@@ -47,7 +47,7 @@ class EditVideoDialog(QDialog):
             else:
                 w = QLineEdit("" if value is None else str(value))
             
-            if field in ("video_id", "playlist_id", "playlist_index", "added", "updated"):
+            if field in ("video_id", "updated"):
                 w.setDisabled(True)
 
             self.widgets[field] = w
@@ -74,6 +74,8 @@ class EditVideoDialog(QDialog):
                 time = widget.time()
                 total_seconds = time.hour() * 3600 + time.minute() * 60 + time.second()
                 setattr(self.video, field, timedelta(seconds=total_seconds))
+            elif isinstance(widget, QTextEdit):
+                setattr(self.video, field, widget.toPlainText())
             else:
                 text = widget.text().strip()
                 if isinstance(val, int):
@@ -165,7 +167,7 @@ class MetadataRow(QWidget):
 
         layout.addStretch()
         
-    def set_video(self, video):
+    def set_video(self, video: Video):
         self.views.setText(f"{simplify_number(video.views)} views")
         self.likes.setText(f"👍 {simplify_number(video.likes)}")
         self.comments.setText(f"💬 {simplify_number(video.comments)}")
@@ -339,8 +341,9 @@ class VideoEditor(QWidget):
 
         self.root.addWidget(self.scroll)
 
-    def set_video(self, video: PlaylistVideo):
-        self.video = video
+    def set_video(self, playlist_video: PlaylistVideo):
+        self.playlist_video = playlist_video
+        video = playlist_video.video
 
         # Update header
         self.title_label.setText(video.title or "Untitled")
@@ -348,7 +351,7 @@ class VideoEditor(QWidget):
         self.update_label.setText(f"Updated {video.updated.strftime('%Y/%m/%d')}")
 
         # Connect buttons
-        yt_url = f"https://youtube.com/watch?v={video.video_id}&list={video.playlist_id}&index={video.playlist_index}"
+        yt_url = f"https://youtube.com/watch?v={video.video_id}&list={playlist_video.playlist_id}&index={playlist_video.playlist_index}"
         self.yt_btn.setToolTip(yt_url)
         self.yt_btn.clicked.disconnect()
         self.yt_btn.clicked.connect(
@@ -432,10 +435,10 @@ class VideoEditor(QWidget):
         self.update_video_player_size()
 
     def edit_video(self):
-        dlg = EditVideoDialog(self.video)
+        dlg = EditVideoDialog(self.playlist_video.video)
         if dlg.exec():
             dlg.apply_changes()
-            self.set_video(self.video)
+            self.set_video(self.playlist_video)
     
     @override
     def minimumSizeHint(self) -> QSize:

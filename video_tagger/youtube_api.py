@@ -7,7 +7,7 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build, Resource
 
-from video_tagger.dataclasses import Playlist, PlaylistVideo
+from video_tagger.dataclasses import Playlist, PlaylistVideo, Video
 import utils.utils as utils
 
 
@@ -37,7 +37,7 @@ def get_youtube_service() -> Resource:
         flow = InstalledAppFlow.from_client_secrets_file(
             utils.project_path("config/client_secret.json"), SCOPES
         )
-        creds = flow.run_local_server(port=0) # NOTE or can try 8080
+        creds = flow.run_local_server()
 
         with open(utils.project_path("config/yt_token.json"), "w") as token:
             token.write(creds.to_json())
@@ -69,7 +69,7 @@ def fetch_playlist_info(service: Resource, playlist_id: str) -> tuple[Playlist, 
         channel=snippet.get("channelTitle", ""),
         published=isodate.parse_datetime(snippet.get("publishedAt", "")),
         thumbnail_url=snippet["thumbnails"]["default"]["url"],
-        videos=int(content_details.get("itemCount", 0))
+        video_count=int(content_details.get("itemCount", 0))
     )
     
     return playlist, response.get("nextPageToken"), response.get("pageInfo", {}).get("totalResults")
@@ -100,11 +100,8 @@ def fetch_playlist_page(service: Resource, playlist_id: str, page_size: int, pag
         
         video_info = None if deleted_video else video_data_list["items"][0]
         
-        video = PlaylistVideo(
+        video = Video(
             video_id=video_id,
-            playlist_id=playlist_id,
-            playlist_index=snippet.get("position", i),
-            added=isodate.parse_datetime(snippet.get("publishedAt", None)),
             title=
                 None if deleted_video
                 else snippet.get("title", ""),
@@ -137,6 +134,13 @@ def fetch_playlist_page(service: Resource, playlist_id: str, page_size: int, pag
                 else video_info["player"].get("embedHtml", ""),
             deleted=deleted_video
         )
-        videos.append(video)
+        playlist_video = PlaylistVideo(
+            video_id=video_id,
+            video=video,
+            playlist_id=playlist_id,
+            playlist_index=snippet.get("position", i),
+            added=isodate.parse_datetime(snippet.get("publishedAt", None))
+        )
+        videos.append(playlist_video)
 
     return videos, response.get("nextPageToken"), response.get("pageInfo", {}).get("totalResults")
