@@ -1,13 +1,13 @@
 from datetime import datetime, timedelta
 from typing import override
 
-from PySide6.QtCore import Qt, QUrl, QSize, QTimer, QTime
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtCore import Qt, QUrl, QSize, QTimer, QTime, QRegularExpression
+from PySide6.QtGui import QDesktopServices, QIcon, QRegularExpressionValidator
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QListWidgetItem, QDialog, QFormLayout, QCheckBox, QLineEdit,
     QDateTimeEdit, QDialogButtonBox, QLabel, QPushButton, QHBoxLayout, QListWidget, QScrollArea,
-    QFrame, QTextEdit, QTimeEdit
+    QFrame, QTextEdit, QTimeEdit, QSpinBox
 )
 
 import res.resources_rc # For QICons
@@ -32,18 +32,21 @@ class EditVideoDialog(QDialog):
             elif isinstance(value, bool):
                 w = QCheckBox()
                 w.setChecked(value)
-            elif isinstance(value, int) or value is None:
-                w = QLineEdit("" if value is None else str(value))
-            elif isinstance(value, datetime):
+            elif isinstance(value, datetime) or field in ("published", "updated", "added"):
                 w = QDateTimeEdit(value)
                 w.setCalendarPopup(True)
-            elif isinstance(value, timedelta):
+                w.setDisplayFormat("yyyy/MM/dd HH:mm:ss")
+            elif isinstance(value, timedelta) or field == "duration":
                 w = QTimeEdit()
+                w.setDisplayFormat("HH:mm:ss")
                 total_seconds = int(value.total_seconds())
                 hours = total_seconds // 3600
                 minutes = (total_seconds % 3600) // 60
                 seconds = total_seconds % 60
                 w.setTime(QTime(hours, minutes, seconds))
+            elif isinstance(value, int) or field in ("views", "likes", "comments"):
+                w = QLineEdit("" if value is None else str(value))
+                w.setValidator(QRegularExpressionValidator(QRegularExpression(R"[0-9]*")))
             else:
                 w = QLineEdit("" if value is None else str(value))
             
@@ -57,6 +60,15 @@ class EditVideoDialog(QDialog):
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel
         )
 
+        # Don't activate with Return by default
+        ok_button = buttons.button(QDialogButtonBox.Ok)
+        ok_button.setAutoDefault(False)
+        ok_button.setDefault(False)
+
+        cancel_button = buttons.button(QDialogButtonBox.Cancel)
+        cancel_button.setAutoDefault(False)
+        cancel_button.setDefault(False)
+
         layout.addRow(buttons)
 
         buttons.accepted.connect(self.accept)
@@ -68,12 +80,12 @@ class EditVideoDialog(QDialog):
 
             if isinstance(widget, QCheckBox):
                 setattr(self.video, field, widget.isChecked())
-            elif isinstance(widget, QDateTimeEdit):
-                setattr(self.video, field, widget.dateTime().toPython())
             elif isinstance(widget, QTimeEdit):
                 time = widget.time()
                 total_seconds = time.hour() * 3600 + time.minute() * 60 + time.second()
                 setattr(self.video, field, timedelta(seconds=total_seconds))
+            elif isinstance(widget, QDateTimeEdit):
+                setattr(self.video, field, widget.dateTime().toPython())
             elif isinstance(widget, QTextEdit):
                 setattr(self.video, field, widget.toPlainText())
             else:
