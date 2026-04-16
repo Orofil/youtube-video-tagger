@@ -25,8 +25,10 @@ def simplify_number(n: int) -> str:
 def format_duration(d: timedelta) -> str:
     if not d:
         return ""
-    elif d.days == 0 and d.seconds < 3600:
-        minutes, seconds = divmod(d.total_seconds(), 60)
-        return f"{int(minutes)}:{int(seconds):02d}"
-    else:
-        return str(d)
+
+    hours, remainder = divmod(d.total_seconds(), 3600)
+    minutes, seconds = divmod(remainder, 60)
+
+    if hours:
+        return f"{int(hours)}:{int(minutes):02d}:{int(seconds):02d}"
+    return f"{int(minutes)}:{int(seconds):02d}"
