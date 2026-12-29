@@ -12,7 +12,7 @@ import requests
 
 from utils.utils import format_duration
 import video_tagger.database as db
-from video_tagger.dataclasses import PlaylistVideo
+from video_tagger.models import PlaylistVideo
 import video_tagger.youtube_api as api
 from widgets.page_navigator import PageNavigator
 from widgets.video_editor import VideoEditor
@@ -163,9 +163,9 @@ class VideoTagger(QMainWindow):
         self.table_stack.setStackingMode(QStackedLayout.StackAll)
 
         # Table
-        self.table = QTableWidget(0, 7)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
-            "#", "Thumbnail", "Title", "Creator", "Uploaded", "Added", "Length"
+            "#", "Thumbnail", "Title", "Creator", "Uploaded", "Added", "Length", "Views"
         ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.setColumnWidth(0, 40) # Index
@@ -181,6 +181,7 @@ class VideoTagger(QMainWindow):
         self.table_stack.addWidget(self.loading_overlay)
         self.loading_overlay.hide()
         
+        # TODO reuse this blur effect (currently getting deleted)
         self.blur_effect = QGraphicsBlurEffect()
         self.blur_effect.setBlurRadius(8)
         self.loadingChanged.connect(self.on_loading_changed)
@@ -197,6 +198,9 @@ class VideoTagger(QMainWindow):
 
     def select_row(self, row) -> None:
         video = db.get_playlist_video(self.current_playlist_id, self.video_ids[row])
+        if video is None:
+            logger.warning(f"Video {self.video_ids[row]} not found in database")
+            return
         self.video_editor.set_video(video)
         self.editor_dock.show()
 
@@ -215,60 +219,53 @@ class VideoTagger(QMainWindow):
         if not playlist_id:
             return
 
-        self.current_playlist_id = playlist_id
-        
-        # Reset state for a new playlist
-        self._loaded_page = None
-        self._page_tokens = {1: None}
-        self._last_fetched_page = 0
-
-        page_videos = None
-        cached_count = db.count_saved_in_playlist(self.current_playlist_id)
-        print("Cached files:", cached_count) # TEMP
+        cached_count = db.count_saved_in_playlist(playlist_id)
+        logger.info(f"Videos cached for playlist {playlist_id}: {cached_count}")
         if cached_count == 0:
-            # Fetch the first page and store the page token for the next page
             if not self.youtube:
                 self.youtube = api.get_youtube_service()
 
-            page_videos, next_token, total_results = api.fetch_playlist_page(
-                self.youtube, self.current_playlist_id, PAGE_SIZE
-            )
-            playlist_info, next_token_playlist, total_results_playlist = api.fetch_playlist_info(
-                self.youtube, self.current_playlist_id
-            )
+            playlist_info, _, _ = api.fetch_playlist_info(self.youtube, playlist_id)
+            if playlist_info is None:
+                return
+            page_videos, next_token, _ = api.fetch_playlist_page(self.youtube, playlist_id, PAGE_SIZE)
 
-            self.total_videos = playlist_info.video_count
-            db.save_playlist(self.current_playlist_id, playlist_info)
-            db.save_videos(self.current_playlist_id, page_videos)
+            # The playlist must be saved before its videos
+            db.save_playlist(playlist_info)
+            db.save_playlist_videos(playlist_id, page_videos)
 
-            self._page_tokens[2] = next_token
+            self.total_videos = playlist_info.video_count or 0
+            self._page_tokens = {1: None, 2: next_token}
             self._last_fetched_page = 1
         else:
-            page_videos = db.get_playlist_page(self.current_playlist_id, 1, PAGE_SIZE)
-            
-            # Cached data can tell the amount of pages cached
-            self.total_videos = db.get_playlist_info(self.current_playlist_id).video_count
-            pages_cached = max(0, (cached_count + PAGE_SIZE - 1) // PAGE_SIZE)
-            self._last_fetched_page = pages_cached
-            self._page_tokens = {} # Tokens unknown at this point
+            playlist_info = db.get_playlist_info(playlist_id)
+            self.total_videos = max(cached_count, playlist_info.video_count or 0)
 
+            # Page tokens are unknown, so fetching missing pages starts from the first page
+            self._page_tokens = {1: None}
+            self._last_fetched_page = 0
+
+        self.current_playlist_id = playlist_id
         self._total_pages = max(1, (self.total_videos + PAGE_SIZE - 1) // PAGE_SIZE)
 
         self._current_page = 1
+        self._loaded_page = None
+        self.nav.set_current_page(1)
         self.playlistChanged.emit(self._total_pages)
-        self.set_current_page(1)
-        self.populate_table(page_videos)
+        self.load_current_page()
 
     def load_current_page(self) -> None:
         # Return if page is already loaded
-        if self._loaded_page == self._current_page:
+        if not self.current_playlist_id or self._loaded_page == self._current_page:
             return
 
-        videos = db.get_playlist_page(self.current_playlist_id, self._current_page, PAGE_SIZE)
-        if not videos and self.current_playlist_id: # TODO not optimal because we may get part of the page from cache but still be missing part
-            # No data for the page, so fetch from API up to this page
-            self._ensure_pages_fetched(self._current_page * PAGE_SIZE - 1)
-            videos = db.get_playlist_page(self.current_playlist_id, self._current_page, PAGE_SIZE)
+        page = self._current_page
+        videos = db.get_playlist_page(self.current_playlist_id, page, PAGE_SIZE)
+        expected_count = min(PAGE_SIZE, self.total_videos - (page - 1) * PAGE_SIZE)
+        if len(videos) < expected_count:
+            # Page is not fully cached, so fetch from API up to this page
+            self._ensure_pages_fetched(page * PAGE_SIZE - 1)
+            videos = db.get_playlist_page(self.current_playlist_id, page, PAGE_SIZE)
 
         self.populate_table(videos)
 
@@ -279,55 +276,57 @@ class VideoTagger(QMainWindow):
         Calls the API to get from the last fetched page to the page containing
         target index, storing the page tokens on the way.
         """
+        target_page = target_index // PAGE_SIZE + 1
+        if self._last_fetched_page >= target_page:
+            return
+
+        page = 1
+        token = None
+        
+        # Try continuing from the last fetched page
+        if self._last_fetched_page:
+            page = self._last_fetched_page + 1
+            token = self._page_tokens.get(page)
+            if token is None: # The last page has already been fetched
+                return
+
         if not self.youtube:
             self.youtube = api.get_youtube_service()
 
-        # Where to start
-        page = 1
-        reached_index = 0
-        token = None
-        if self._last_fetched_page and self._page_tokens:
-            next_missing_page = self._last_fetched_page + 1
-            token = self._page_tokens.get(next_missing_page)
-            if token is not None:
-                page = next_missing_page
-            else:
-                # If tokens missing, reset to start
-                self._page_tokens = {1: None}
-                self._last_fetched_page = 0
-        
         # Show loading overlay
         self.loadingChanged.emit(True)
         
-        # API requests for each page until index is reached
-        while reached_index < target_index:
-            logger.info(f"Fetching page {page} of playlist, so far reached index {reached_index}")
-            
-            # Update loading indicator
-            self.loading_overlay.update_progress(page, reached_index, target_index)
-            
-            videos, token, _ = api.fetch_playlist_page(
-                self.youtube, self.current_playlist_id, PAGE_SIZE, page_token=token
-            )
-            db.save_videos(self.current_playlist_id, videos)
-            
-            self._page_tokens[page + 1] = token
-            self._last_fetched_page = page
-            if token is None: # Stop if on the last page
-                break
-            
-            page += 1
-            # Max index on current page
-            reached_index = max([v.playlist_index for v in videos])
-        
-        self.loadingChanged.emit(False)
+        try:
+            reached_index = (page - 1) * PAGE_SIZE - 1
+            # API requests for each page until the target page is reached
+            while page <= target_page:
+                logger.info(f"Fetching page {page} of playlist, so far reached index {reached_index}")
+                
+                # Update loading indicator
+                self.loading_overlay.update_progress(page, max(0, reached_index), target_index)
+                
+                videos, token, _ = api.fetch_playlist_page(
+                    self.youtube, self.current_playlist_id, PAGE_SIZE, page_token=token
+                )
+                db.save_playlist_videos(self.current_playlist_id, videos)
+                
+                self._page_tokens[page + 1] = token
+                self._last_fetched_page = page
+                if videos:
+                    # Max index on current page
+                    reached_index = max(v.playlist_index for v in videos)
+                if token is None: # Stop if on the last page
+                    break
+                page += 1
+        finally:
+            self.loadingChanged.emit(False)
 
     def populate_table(self, videos: list[PlaylistVideo]):
         self.table.setRowCount(len(videos))
 
         for row, pv in enumerate(videos):
             v = pv.video
-            self.video_ids[row] = v.video_id
+            self.video_ids[row] = v.id
             
             # Index
             self.table.setItem(row, 0, QTableWidgetItem(str(pv.playlist_index + 1)))
@@ -344,12 +343,12 @@ class VideoTagger(QMainWindow):
             title_text = v.title
             title_url = None
             if not v.deleted:
-                title_url = f"https://youtube.com/watch?v={v.video_id}&list={pv.playlist_id}&index={pv.playlist_index}"
+                title_url = f"https://youtube.com/watch?v={v.id}&list={pv.playlist_id}&index={pv.playlist_index + 1}"
                 title_label.setToolTip(title_text)
             else:
                 # If the video is missing, search for it on Duckduckgo
-                title_text = v.video_id
-                title_url = f"https://duckduckgo.com/?q=youtube+%22{v.video_id}%22"
+                title_text = v.id
+                title_url = f"https://duckduckgo.com/?q=youtube+%22{v.id}%22"
                 title_label.setStyleSheet("color: #da4167;") # TODO not working
                 title_label.setToolTip(title_url.replace("%22", "\""))
             title_label.setText(f"<a href=\"{title_url}\">{title_text}</a>")

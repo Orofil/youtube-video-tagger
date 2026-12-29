@@ -5,3 +5,5 @@ other/
 *.qm
 *.log
 *.json
+*.env
+*.md

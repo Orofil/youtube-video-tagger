@@ -7,7 +7,7 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build, Resource
 
-from video_tagger.dataclasses import Playlist, PlaylistVideo, Video
+from video_tagger.models import Playlist, PlaylistVideo, Video
 import utils.utils as utils
 
 
@@ -54,16 +54,16 @@ def fetch_playlist_info(service: Resource, playlist_id: str) -> tuple[Playlist, 
     response = request.execute()
     
     items = response.get("items")
-    if not len(items):
+    if not items:
         logger.warning(f"Playlist {playlist_id} not found")
-        return
+        return None, None, None
     
     item = items[0]
     snippet = item["snippet"]
     content_details = item["contentDetails"]
     
     playlist = Playlist(
-        playlist_id=playlist_id,
+        id=playlist_id,
         title=snippet.get("title", ""),
         description=snippet.get("description", ""),
         channel=snippet.get("channelTitle", ""),
@@ -98,42 +98,25 @@ def fetch_playlist_page(service: Resource, playlist_id: str, page_size: int, pag
         video_data_list = video_request.execute()
         deleted_video = len(video_data_list["items"]) == 0
         
-        video_info = None if deleted_video else video_data_list["items"][0]
-        
-        video = Video(
-            video_id=video_id,
-            title=
-                None if deleted_video
-                else snippet.get("title", ""),
-            description=
-                None if deleted_video
-                else snippet.get("description", ""),
-            channel=
-                None if deleted_video
-                else snippet.get("channel", video_info["snippet"].get("channelTitle")),
-            published=
-                None if deleted_video
-                else isodate.parse_datetime(video_info["snippet"].get("publishedAt", None)),
-            thumbnail_url=
-                None if deleted_video
-                else snippet["thumbnails"]["default"]["url"],
-            duration=
-                None if deleted_video
-                else isodate.parse_duration(video_info["contentDetails"].get("duration", "")),
-            views=
-                None if deleted_video
-                else int(video_info["statistics"].get("viewCount", 0)),
-            likes=
-                None if deleted_video
-                else int(video_info["statistics"].get("likeCount", 0)),
-            comments=
-                None if deleted_video
-                else int(video_info["statistics"].get("commentCount", 0)),
-            player=
-                None if deleted_video
-                else video_info["player"].get("embedHtml", ""),
-            deleted=deleted_video
-        )
+        if deleted_video:
+            # Set the deleted flag so saving doesn't overwrite data restored by the user
+            video = Video(id=video_id, deleted=True)
+        else:
+            video_info = video_data_list["items"][0]
+            video = Video(
+                id=video_id,
+                title=snippet.get("title", ""),
+                description=snippet.get("description", ""),
+                channel=snippet.get("channel", video_info["snippet"].get("channelTitle")),
+                published=isodate.parse_datetime(video_info["snippet"].get("publishedAt", None)),
+                thumbnail_url=snippet["thumbnails"]["default"]["url"],
+                duration=isodate.parse_duration(video_info["contentDetails"].get("duration", "")),
+                views=int(video_info["statistics"].get("viewCount", 0)),
+                likes=int(video_info["statistics"].get("likeCount", 0)),
+                comments=int(video_info["statistics"].get("commentCount", 0)),
+                player=video_info["player"].get("embedHtml", ""),
+                deleted=False
+            )
         playlist_video = PlaylistVideo(
             video_id=video_id,
             video=video,

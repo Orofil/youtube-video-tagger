@@ -1,387 +1,326 @@
 import logging
-from datetime import datetime, timedelta
+import os
+from dotenv import load_dotenv
 
-from PySide6.QtCore import QStandardPaths, QDir
-from PySide6.QtSql import QSqlDatabase, QSqlQuery
+from sqlalchemy import create_engine, URL, select, update, delete, func, inspect, text, BigInteger
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker, Session as OrmSession, joinedload, selectinload
 
-from .dataclasses import Playlist, PlaylistVideo, Video
-
-
-DB_FILE_NAME = "video_tagger"
-
-
-# Database setup
-
-# keep a single connection reference so that we don't accidentally add
-# multiple connections with the same name.  Qt stores connections by name
-# internally, and opening/closing them repeatedly is unnecessary.
-_db = None
+from .models import Base, Playlist, PlaylistVideo, Tag, Video, VideoTag
 
 
-def connect(connection_name: str = "video-tagger") -> QSqlDatabase:
-    global _db
+logger = logging.getLogger(__name__)
 
-    # Reuse global database if available
-    if _db is not None:
-        if _db.isOpen():
-            return _db
-        # Try reopening
-        if not _db.open():
-            logging.error("Reopening database failed")
-            return _db
-        return _db
-
-    # Get existing connection or create
-    if QSqlDatabase.contains(connection_name):
-        db = QSqlDatabase.database(connection_name)
-    else:
-        db = QSqlDatabase.addDatabase("QSQLITE", connection_name) # TODO try getting QMYSQL to work
-        if not db.isValid():
-            logging.error("Failed to add database")
-
-    app_data = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
-    write_dir = QDir(app_data)
-    if not write_dir.mkpath("."):
-        logging.error(f"Failed to create writable directory {app_data}")
-
-    abs_path = write_dir.absolutePath()
-    filename = f"{abs_path}/{DB_FILE_NAME}.sqlite"
-
-    db.setDatabaseName(filename)
-    if not db.open():
-        logging.error("Failed to open database")
-
-    _db = db
-    return db
+engine = None
+Session: sessionmaker | None = None
 
 
-def init_db() -> QSqlDatabase:
-    db = connect()
+def init_db():
+    global engine
+    global Session
 
-    q = QSqlQuery(db)
-    
-    if not q.exec(
-        # # For MySQL
-        # """
-        # CREATE TABLE IF NOT EXISTS video (
-        #     video_id CHAR(11),
-        #     title TEXT,
-        #     description TEXT,
-        #     channel TEXT,
-        #     published DATETIME,
-        #     thumbnail_url TEXT,
-        #     thumbnail_file TEXT,
-        #     duration INTEGER,
-        #     views INTEGER,
-        #     likes INTEGER,
-        #     comments INTEGER,
-        #     player TEXT,
-        #     deleted TINYINT(1),
-        #     updated DATETIME DEFAULT NOW(),
-        #     PRIMARY KEY (video_id)
-        # )
-        # """
-        """
-        CREATE TABLE IF NOT EXISTS video (
-            video_id TEXT,
-            title TEXT,
-            description TEXT,
-            channel TEXT,
-            published INTEGER,
-            thumbnail_url TEXT,
-            thumbnail_file TEXT,
-            duration INTEGER,
-            views INTEGER,
-            likes INTEGER,
-            comments INTEGER,
-            player TEXT,
-            deleted INTEGER,
-            updated TEXT DEFAULT current_timestamp,
-            PRIMARY KEY (video_id)
-        )
-        """
-    ):
-        logging.error(f"Failed to create table video: {q.lastError().text()}")
+    load_dotenv()
 
-    if not q.exec(
-        # # For MySQL
-        # """
-        # CREATE TABLE IF NOT EXISTS playlist (
-        #     playlist_id CHAR(34),
-        #     title TEXT,
-        #     description TEXT,
-        #     channel TEXT,
-        #     published DATETIME,
-        #     thumbnail_url TEXT,
-        #     thumbnail_file TEXT,
-        #     video_count INT,
-        #     deleted TINYINT(1),
-        #     updated DATETIME DEFAULT NOW(),
-        #     PRIMARY KEY (playlist_id)
-        # )
-        # """
-        """
-        CREATE TABLE IF NOT EXISTS playlist (
-            playlist_id TEXT,
-            title TEXT,
-            description TEXT,
-            channel TEXT,
-            published INTEGER,
-            thumbnail_url TEXT,
-            thumbnail_file TEXT,
-            video_count INTEGER,
-            deleted INTEGER,
-            updated TEXT DEFAULT current_timestamp,
-            PRIMARY KEY (playlist_id)
-        )
-        """
-    ):
-        logging.error(f"Failed to create table playlist: {q.lastError().text()}")
-    
-    if not q.exec(
-        # # For MySQL
-        # """
-        # CREATE TABLE IF NOT EXISTS playlist_video (
-        #     video_id CHAR(11),
-        #     playlist_id CHAR(34),
-        #     playlist_index INTEGER,
-        #     added INTEGER,
-        #     note TEXT,
-        #     updated DATETIME DEFAULT NOW(),
-        #     PRIMARY KEY (video_id, playlist_id)
-        # )
-        # """
-        """
-        CREATE TABLE IF NOT EXISTS playlist_video (
-            video_id TEXT,
-            playlist_id TEXT,
-            playlist_index INTEGER,
-            added INTEGER,
-            note TEXT,
-            updated TEXT DEFAULT current_timestamp,
-            PRIMARY KEY (video_id, playlist_id)
-        )
-        """
-    ):
-        logging.error(f"Failed to create table playlist_video: {q.lastError().text()}")
-    
-    if not q.exec(
-        # # For MySQL
-        # """
-        # CREATE TABLE IF NOT EXISTS video_tag (
-        #     video_id TEXT,
-        #     playlist_id TEXT,
-        #     tag TEXT,
-        #     PRIMARY KEY (video_id, playlist_id, tag)
-        # )
-        # """
-        """
-        CREATE TABLE IF NOT EXISTS video_tag (
-            video_id TEXT,
-            playlist_id TEXT,
-            tag TEXT,
-            PRIMARY KEY (video_id, playlist_id, tag)
-        )
-        """
-    ):
-        logging.error(f"Failed to create table video_tag: {q.lastError().text()}")
-    
-    return db
-
-
-def save_playlist(playlist_id: str, playlist: Playlist) -> None:
-    q = QSqlQuery(connect())
-    q.prepare(
-        """
-        INSERT OR REPLACE INTO playlist
-        (playlist_id, title, description, channel, published, thumbnail_url, video_count, deleted)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """
+    url_db = URL.create(
+        "postgresql+psycopg",
+        username=os.getenv("DB_USERNAME"),
+        password=os.getenv("DB_PASSWORD"),
+        host=os.getenv("DB_HOST"),
+        database=os.getenv("DB_NAME")
     )
-    q.addBindValue(playlist_id)
-    q.addBindValue(playlist.title)
-    q.addBindValue(playlist.description)
-    q.addBindValue(playlist.channel)
-    q.addBindValue(int(playlist.published.timestamp()))
-    q.addBindValue(playlist.thumbnail_url)
-    q.addBindValue(playlist.video_count)
-    q.addBindValue(playlist.deleted)
-    if not q.exec():
-        logging.error(f"Saving playlist failed: {q.lastError().text()}")
-    else:
-        logging.debug(f"Saved playlist {playlist_id} to database")
+    engine = create_engine(url_db)
+    # Keep returned objects usable after the session is closed
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    _migrate_video_tag_names()
+    _migrate_video_tag_id()
+    _migrate_video_counts()
+    Base.metadata.create_all(engine)
 
 
-def save_videos(playlist_id: str, playlist_videos: list[PlaylistVideo]) -> None:
-    q = QSqlQuery(connect())
-    for pv in playlist_videos:
-        v = pv.video
-        q.prepare(
-            """
-            INSERT OR REPLACE INTO video
-            (video_id, title, description, channel, published, thumbnail_url, thumbnail_file, duration, views, likes, comments, player, deleted)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """
-        )
-        q.addBindValue(v.video_id)
-        q.addBindValue(v.title)
-        q.addBindValue(v.description)
-        q.addBindValue(v.channel)
-        q.addBindValue(None if not v.published else int(v.published.timestamp()))
-        q.addBindValue(v.thumbnail_url)
-        q.addBindValue(v.thumbnail_file)
-        q.addBindValue(None if not v.duration else int(v.duration.total_seconds()))
-        q.addBindValue(v.views)
-        q.addBindValue(v.likes)
-        q.addBindValue(v.comments)
-        q.addBindValue(v.player)
-        q.addBindValue(v.deleted)
-        if not q.exec():
-            logging.error(f"Saving video failed: {q.lastError().text()}")
-        
-        q.prepare(
-            """
-            INSERT OR REPLACE INTO playlist_video
-            (video_id, playlist_id, playlist_index, added)
-            VALUES (?, ?, ?, ?)
-            """
-        )
-        q.addBindValue(v.video_id)
-        q.addBindValue(playlist_id)
-        q.addBindValue(pv.playlist_index)
-        q.addBindValue(None if not pv.added else int(pv.added.timestamp()))
-        if not q.exec():
-            logging.error(f"Saving playlist video failed: {q.lastError().text()}")
-            
-    logging.debug(f"Saved {len(playlist_videos)} videos in playlist {playlist_id} to database")
+def _migrate_video_tag_names() -> None:
+    """Move the old `video_tag.tag` text column into the `tag` table and `video_tag.tag_id`."""
+    if not inspect(engine).has_table("video_tag"):
+        return
+    columns = {c["name"] for c in inspect(engine).get_columns("video_tag")}
+    if "tag_id" in columns:
+        return
+
+    logger.info("Migrating video_tag.tag to the tag table")
+    Tag.__table__.create(engine, checkfirst=True)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO tag (name) SELECT DISTINCT tag FROM video_tag"))
+        conn.execute(text("ALTER TABLE video_tag ADD COLUMN tag_id INTEGER REFERENCES tag(id)"))
+        conn.execute(text("UPDATE video_tag SET tag_id = tag.id FROM tag WHERE tag.name = video_tag.tag"))
+        conn.execute(text("ALTER TABLE video_tag ALTER COLUMN tag_id SET NOT NULL"))
+        conn.execute(text("ALTER TABLE video_tag DROP COLUMN tag"))  # Also drops the old unique constraint
+        conn.execute(text("ALTER TABLE video_tag ADD CONSTRAINT video_tag_playlist_video_id_tag_id_key UNIQUE (playlist_video_id, tag_id)"))
+
+
+def _migrate_video_tag_id() -> None:
+    """Repair `video_tag.id` in databases where it was created as a reference to `playlist_video.id`
+    instead of an auto-generated key.
+    """
+    inspector = inspect(engine)
+    if not inspector.has_table("video_tag"):
+        return
+    id_column = next(c for c in inspector.get_columns("video_tag") if c["name"] == "id")
+    generated = id_column["default"] is not None or id_column.get("identity")
+    bad_keys = [fk["name"] for fk in inspector.get_foreign_keys("video_tag") if fk["constrained_columns"] == ["id"]]
+    if generated and not bad_keys:
+        return
+
+    logger.info("Migrating video_tag.id to an auto-generated key")
+    with engine.begin() as conn:
+        for name in bad_keys:
+            conn.execute(text(f'ALTER TABLE video_tag DROP CONSTRAINT "{name}"'))
+        if not generated:
+            conn.execute(text("ALTER TABLE video_tag ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY"))
+            # Continue numbering after any existing rows
+            conn.execute(text("SELECT setval(pg_get_serial_sequence('video_tag', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM video_tag"))
+
+
+def _migrate_video_counts() -> None:
+    """Widen the `video` count columns to BIGINT, since view counts can exceed the INTEGER range."""
+    inspector = inspect(engine)
+    if not inspector.has_table("video"):
+        return
+    narrow = [
+        c["name"] for c in inspector.get_columns("video")
+        if c["name"] in ("views", "likes", "comments") and not isinstance(c["type"], BigInteger)
+    ]
+    if not narrow:
+        return
+
+    logger.info(f"Migrating video columns {narrow} to BIGINT")
+    with engine.begin() as conn:
+        for name in narrow:
+            conn.execute(text(f"ALTER TABLE video ALTER COLUMN {name} TYPE BIGINT"))
+
+
+def _attach_existing_id(session: OrmSession, playlist_video: PlaylistVideo) -> None:
+    """
+    Set the primary key of an existing (playlist, video) row on `playlist_video`,
+    so that merging it updates the row instead of inserting a duplicate.
+    """
+    stmt = (
+        select(PlaylistVideo.id)
+        .where(PlaylistVideo.playlist_id == playlist_video.playlist_id)
+        .where(PlaylistVideo.video_id == playlist_video.video_id)
+    )
+    existing_id = session.scalar(stmt)
+    if existing_id is not None:
+        playlist_video.id = existing_id
+
+
+def save_playlist(playlist: Playlist) -> None:
+    """Save the playlist's own data. Videos are saved separately with `save_playlist_videos`."""
+    try:
+        with Session.begin() as session:
+            session.merge(playlist)
+    except SQLAlchemyError:
+        logger.exception(f"Saving playlist {playlist.id} failed")
+        raise
+    logger.debug(f"Saved playlist {playlist.id} to database")
+
+
+def save_video(playlist_video: PlaylistVideo) -> None:
+    try:
+        with Session.begin() as session:
+            _attach_existing_id(session, playlist_video)
+            session.merge(playlist_video)
+    except SQLAlchemyError:
+        logger.exception(f"Saving video {playlist_video.video_id} failed")
+        raise
+    logger.debug(f"Saved video {playlist_video.video_id} to database")
+
+
+def save_video_details(video: Video) -> None:
+    """Save the video's own data (e.g. after editing by hand), leaving playlist membership untouched."""
+    try:
+        with Session.begin() as session:
+            session.merge(video)
+    except SQLAlchemyError:
+        logger.exception(f"Saving video details {video.id} failed")
+        raise
+    logger.debug(f"Saved video details {video.id} to database")
+
+
+def save_note(playlist_video_id: int, note: str | None) -> None:
+    try:
+        with Session.begin() as session:
+            session.execute(
+                update(PlaylistVideo)
+                .where(PlaylistVideo.id == playlist_video_id)
+                .values(note=note)
+            )
+    except SQLAlchemyError:
+        logger.exception(f"Saving note of playlist video {playlist_video_id} failed")
+        raise
+    logger.debug(f"Saved note of playlist video {playlist_video_id} to database")
+
+
+def save_tags(playlist_video_id: int, tags: list[str]) -> list[Tag]:
+    """Make the tags of a playlist video exactly `tags`, creating missing `Tag` rows. Returns the saved tags."""
+    try:
+        with Session.begin() as session:
+            # Fetch existing tags and create and save new ones
+            names = list(dict.fromkeys(tags))  # Drop duplicates, keep order
+            by_name = {t.name: t for t in session.scalars(select(Tag).where(Tag.name.in_(names)))}
+            for name in names:
+                if name not in by_name:
+                    by_name[name] = Tag(name=name)
+                    session.add(by_name[name])
+            session.flush()
+
+            # Get tags for the given video
+            existing = session.scalars(
+                select(VideoTag).where(VideoTag.playlist_video_id == playlist_video_id)
+            ).all()
+            kept = set()
+            for row in existing:
+                # Delete any tags that aren't in the given list of tags
+                if row.tag.name in by_name:
+                    kept.add(row.tag.name)
+                else:
+                    session.delete(row)
+            # Add the rest of the tags as VideoTags
+            for name in names:
+                if name not in kept:
+                    session.add(VideoTag(playlist_video_id=playlist_video_id, tag_id=by_name[name].id))
+            saved = [by_name[name] for name in names]
+    except SQLAlchemyError:
+        logger.exception(f"Saving tags of playlist video {playlist_video_id} failed")
+        raise
+    logger.debug(f"Saved tags of playlist video {playlist_video_id} to database")
+    return saved
+
+
+def get_tag_names() -> list[str]:
+    """All tag names, for autocompletion."""
+    with Session() as session:
+        return list(session.scalars(select(Tag.name).order_by(Tag.name)))
+
+
+def get_video_tag_names(playlist_video_id: int) -> list[str]:
+    """Names of the given video's tags."""
+    stmt = (
+        select(Tag.name)
+        .join(VideoTag, VideoTag.tag_id == Tag.id)
+        .where(VideoTag.playlist_video_id == playlist_video_id)
+        .order_by(Tag.name)
+    )
+    with Session() as session:
+        return list(session.scalars(stmt))
+
+
+def rename_tag(old_name: str, new_name: str) -> None:
+    """Rename a tag and save it. If a tag named `new_name` already exists, the tags are merged."""
+    try:
+        with Session.begin() as session:
+            old = session.scalar(select(Tag).where(Tag.name == old_name))
+            if old is None or old_name == new_name:
+                return
+            target = session.scalar(select(Tag).where(Tag.name == new_name))
+            if target is None:
+                old.name = new_name
+                return
+
+            # Delete references to the old tag if a video already also has the target tag
+            already = select(VideoTag.playlist_video_id).where(VideoTag.tag_id == target.id)
+            session.execute(
+                delete(VideoTag)
+                .where(VideoTag.tag_id == old.id)
+                .where(VideoTag.playlist_video_id.in_(already))
+            )
+            # Update all references of the old tag to the new tag
+            session.execute(update(VideoTag).where(VideoTag.tag_id == old.id).values(tag_id=target.id))
+            session.delete(old)
+    except SQLAlchemyError:
+        logger.exception(f"Renaming tag {old_name!r} to {new_name!r} failed")
+        raise
+    logger.debug(f"Renamed tag {old_name!r} to {new_name!r}")
+
+
+def delete_tag(name: str) -> None:
+    """Delete a tag and remove it from all videos."""
+    try:
+        with Session.begin() as session:
+            tag = session.scalar(select(Tag).where(Tag.name == name))
+            if tag is None:
+                return
+            session.execute(delete(VideoTag).where(VideoTag.tag_id == tag.id))
+            session.delete(tag)
+    except SQLAlchemyError:
+        logger.exception(f"Deleting tag {name!r} failed")
+        raise
+    logger.debug(f"Deleted tag {name!r}")
+
+
+def save_playlist_videos(playlist_id: str, playlist_videos: list[PlaylistVideo]) -> None:
+    """Save a page of videos in a playlist along with their playlist indexes."""
+    if not playlist_videos:
+        return
+
+    indexes = [pv.playlist_index for pv in playlist_videos if pv.playlist_index is not None]
+    video_ids = [pv.video_id for pv in playlist_videos]
+    try:
+        with Session.begin() as session:
+            # Other videos saved earlier at these indexes are no longer in those positions
+            if indexes:
+                session.execute(
+                    update(PlaylistVideo)
+                    .where(PlaylistVideo.playlist_id == playlist_id)
+                    .where(PlaylistVideo.playlist_index.in_(indexes))
+                    .where(PlaylistVideo.video_id.not_in(video_ids))
+                    .values(playlist_index=None)
+                )
+            for pv in playlist_videos:
+                _attach_existing_id(session, pv)
+                session.merge(pv)
+    except SQLAlchemyError:
+        logger.exception(f"Saving videos in playlist {playlist_id} failed")
+        raise
+    logger.debug(f"Saved {len(playlist_videos)} videos in playlist {playlist_id} to database")
 
 
 def get_playlist_info(playlist_id: str) -> Playlist | None:
-    q = QSqlQuery(connect())
-    q.prepare(
-        """
-        SELECT title, description, channel, published, thumbnail_url, video_count, deleted, updated
-        FROM playlist
-        WHERE playlist_id = ?
-        """
-    )
-    q.addBindValue(playlist_id)
-    if not q.exec():
-        logging.error(f"Getting playlist info failed: {q.lastError().text()}")
-        return None
-
-    if q.next():
-        return Playlist(
-            playlist_id=playlist_id,
-            title=q.value(0),
-            description=q.value(1),
-            channel=q.value(2),
-            published=datetime.fromtimestamp(q.value(3)),
-            thumbnail_url=q.value(4),
-            video_count=q.value(5),
-            deleted=q.value(6),
-            updated=None if not q.value(7) else datetime.strptime(q.value(7), "%Y-%m-%d %H:%M:%S")
-        )
+    stmt = select(Playlist).where(Playlist.id == playlist_id)
+    with Session() as session:
+        return session.scalar(stmt)
 
 
 def get_playlist_page(playlist_id: str, page: int, page_size: int) -> list[PlaylistVideo]:
-    offset = (page - 1) * page_size
-    q = QSqlQuery(connect())
-    q.prepare(
-        """
-        SELECT pv.video_id, pv.playlist_index, pv.added, v.title, v.channel, v.published, v.thumbnail_url, v.thumbnail_file, v.duration, v.views, v.deleted
-        FROM playlist_video pv
-        JOIN video v
-        ON v.video_id = pv.video_id
-        WHERE pv.playlist_id = ?
-        ORDER BY pv.playlist_index
-        LIMIT ? OFFSET ?
-        """
+    """Get the saved videos at playlist indexes of the given page."""
+    start = (page - 1) * page_size
+    stmt = (
+        select(PlaylistVideo)
+        .options(joinedload(PlaylistVideo.video))
+        .where(PlaylistVideo.playlist_id == playlist_id)
+        .where(PlaylistVideo.playlist_index >= start)
+        .where(PlaylistVideo.playlist_index < start + page_size)
+        .order_by(PlaylistVideo.playlist_index)
     )
-    q.addBindValue(playlist_id)
-    q.addBindValue(page_size)
-    q.addBindValue(offset)
-    if not q.exec():
-        logging.error(f"Getting playlist page failed: {q.lastError().text()}")
-        return []
-
-    results = []
-    while q.next():
-        video = Video(
-            video_id=q.value(0),
-            title=q.value(3),
-            channel=q.value(4),
-            published=None if not q.value(5) else datetime.fromtimestamp(q.value(5)),
-            thumbnail_url=q.value(6),
-            thumbnail_file=q.value(7),
-            duration=None if not q.value(8) else timedelta(seconds=q.value(8)),
-            views=q.value(9),
-            deleted=q.value(10)
-        )
-        playlist_video = PlaylistVideo(
-            video_id=q.value(0),
-            video=video,
-            playlist_id=playlist_id,
-            playlist_index=q.value(1),
-            added=None if not q.value(2) else datetime.fromtimestamp(q.value(2))
-        )
-        results.append(playlist_video)
-    return results
+    with Session() as session:
+        return list(session.scalars(stmt))
 
 
-def get_playlist_video(playlist_id: str, video_id: str) -> PlaylistVideo:
-    q = QSqlQuery(connect())
-    q.prepare( # TODO join tags
-        """
-        SELECT pv.playlist_index, pv.added, pv.note, pv.updated, v.title, v.description, v.channel, v.published, v.thumbnail_url, v.thumbnail_file, v.duration, v.views, v.likes, v.comments, v.player, v.deleted, v.updated
-        FROM playlist_video pv
-        JOIN video v
-        ON v.video_id = pv.video_id
-        WHERE pv.playlist_id = ? AND pv.video_id = ?
-        """
+def get_playlist_video(playlist_id: str, video_id: str) -> PlaylistVideo | None:
+    stmt = (
+        select(PlaylistVideo)
+        .options(joinedload(PlaylistVideo.video), selectinload(PlaylistVideo.tags))
+        .where(PlaylistVideo.playlist_id == playlist_id)
+        .where(PlaylistVideo.video_id == video_id)
     )
-    q.addBindValue(playlist_id)
-    q.addBindValue(video_id)
-    if not q.exec():
-        logging.error(f"Getting playlist video failed: {q.lastError().text() or "query not valid"}")
-        return None
-
-    q.next()
-    video = Video(
-        video_id=video_id,
-        title=q.value(4),
-        description=q.value(5),
-        channel=q.value(6),
-        published=None if not q.value(7) else datetime.fromtimestamp(q.value(7)),
-        thumbnail_url=q.value(8),
-        thumbnail_file=q.value(9),
-        duration=None if not q.value(10) else timedelta(seconds=q.value(10)),
-        views=q.value(11),
-        likes=q.value(12),
-        comments=q.value(13),
-        player=q.value(14),
-        deleted=bool(q.value(15)),
-        updated=None if not q.value(16) else datetime.strptime(q.value(16), "%Y-%m-%d %H:%M:%S")
-    )
-    playlist_video = PlaylistVideo(
-        video_id=video_id,
-        video=video,
-        playlist_id=playlist_id,
-        playlist_index=q.value(0),
-        added=q.value(1),
-        note=q.value(2),
-        updated=q.value(3)
-    )
-    return playlist_video
+    with Session() as session:
+        return session.scalar(stmt)
 
 
 def count_saved_in_playlist(playlist_id: str) -> int:
-    q = QSqlQuery(connect())
-    q.prepare("SELECT COUNT(*) FROM playlist_video WHERE playlist_id = ?")
-    q.addBindValue(playlist_id)
-    if not q.exec():
-        logging.error(f"Counting videos in playlist failed: {q.lastError().text()}")
-        return 0
-    if q.next():
-        return q.value(0)
-    return 0
+    stmt = (
+        select(func.count(PlaylistVideo.id))
+        .where(PlaylistVideo.playlist_id == playlist_id)
+        .where(PlaylistVideo.playlist_index.is_not(None))
+    )
+    with Session() as session:
+        return session.scalar(stmt) or 0
